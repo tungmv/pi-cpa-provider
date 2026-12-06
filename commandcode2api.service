@@ -1,0 +1,22 @@
+# systemd --user unit for the shim.
+# Install to: ~/.config/systemd/user/commandcode2api.service
+# Then: systemctl --user daemon-reload && systemctl --user enable --now commandcode2api
+#       loginctl enable-linger "$USER"   # so it survives logout
+
+[Unit]
+Description=commandcode2api - Command Code Go-plan /alpha/generate shim (OpenAI-compatible)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=%h/apps/commandcode2api
+EnvironmentFile=%h/apps/commandcode2api/.env
+ExecStart=/usr/bin/node %h/apps/commandcode2api/app.mjs
+Restart=always
+RestartSec=3
+MemoryMax=512M
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,7 @@
+# Never commit credentials or build output.
+.env
+.env.*
+!.env.example
+*.so
+*.h
+node_modules/
