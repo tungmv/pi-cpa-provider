@@ -1,20 +1,17 @@
 # pi-cpa-provider
 
-Use **CLIProxyAPI** (CPA) as a provider in [pi](https://github.com/badlogic/pi-mono), with **Command Code Go-plan** accounts wired in as a first-class, multi-account, quota-aware upstream.
+Use **CLIProxyAPI** (CPA) as a provider in [pi](https://github.com/badlogic/pi-mono), with **Command Code Go-plan** accounts wired in as a multi-account upstream.
 
-Two pieces, both dependency-free where it matters:
+This repo is the pi-side extension: a dependency-free Node shim that translates CommandCode's undocumented `/alpha/generate` JSONL wire into an OpenAI-compatible `/v1/chat/completions` endpoint. It handles reasoning, tool calls, streaming, usage, and N accounts.
 
-| Part | What it is |
-|---|---|
-| [`shim/app.mjs`](shim/app.mjs) | A Node HTTP server that translates CommandCode's undocumented `/alpha/generate` JSONL wire into an OpenAI-compatible `/v1/chat/completions` endpoint. Handles reasoning, tool calls, streaming, usage, and N accounts. |
-| [`plugin/main.go`](plugin/main.go) | A CLIProxyAPI native plugin (C ABI + JSON envelope, **no dependency on the CPA Go module**) that gives each account its own credential and its own live quota card in the CPA dashboard. |
+The CPA quota/credential plugin lives in its own repo: [commandcode-cpa-plugin](https://github.com/tungmv/commandcode-cpa-plugin).
 
 You point pi at CPA. CPA points at the shim. The shim points at CommandCode.
 
 ```
 pi ──▶ CLIProxyAPI (:8317) ──▶ commandcode2api (:18611) ──▶ api.commandcode.ai
         │
-        └── plugin: quota + credentials per account
+        └── commandcode-cpa-plugin: quota + credentials per account
 ```
 
 ## Why the shim exists
@@ -86,20 +83,26 @@ curl -X PUT localhost:8317/v0/management/force-model-prefix \
   -d '{"value":true}'
 ```
 
-### 3. Quota / multi-account plugin
+### 3. Quota / multi-account plugin (optional)
+
+Install the separate [commandcode-cpa-plugin](https://github.com/tungmv/commandcode-cpa-plugin) repo:
 
 ```bash
-cp -r plugin ~/apps/commandcode2api/plugin
-cd ~/apps/commandcode2api/plugin && chmod +x build.sh && ./build.sh
+git clone https://github.com/tungmv/commandcode-cpa-plugin ~/apps/commandcode-cpa-plugin
+cd ~/apps/commandcode-cpa-plugin && chmod +x build.sh && ./build.sh
 ```
 
 ```yaml
 plugins:
   enabled: true
-  dir: "/home/YOU/apps/commandcode2api/plugin"
+  dir: "/home/YOU/apps/commandcode-cpa-plugin"
   configs:
     commandcode:
       enabled: true
+      # Namespace exposed by this plugin's credentials/models. Match the
+      # `prefix` on the openai-compatibility channel. Change it when running
+      # two copies of the shim, so their models never collide.
+      prefix: "commandcode"
 ```
 
 Then give CPA a credential file so the dashboard can list it — `~/.config/cliproxyapi/auths/commandcode.json`:
@@ -119,7 +122,18 @@ One credential and one quota card appear per account. The plugin reads `base_url
 
 ### 4. pi
 
-Point pi at CPA and use `commandcode/...` model IDs (`commandcode/flint`, `commandcode/deepseek-v4.1-flash`).
+Point pi at CPA and use `commandcode/...` model IDs (`commandcode/flint`, `commandcode/deepseek-v4.1-flash`). With a custom `prefix`, use that instead — e.g. `cc-prod/flint`. Set `force-model-prefix: true` on CPA if you want the bare aliases hidden entirely.
+
+When pi's model config is written by hand, copy IDs verbatim from `GET /v1/models`: every compat channel is namespaced, so an OpenRouter model is `openrouter/<vendor>/<model>` (e.g. `openrouter/baidu/ernie-5.5-flash-preview:free`), never the bare upstream id. Prefixes are added per channel, not per vendor — a vendor slash inside the id is not a provider prefix.
+
+## Distinguishing two deployments
+
+There are two independent names, and they must match:
+
+- `openai-compatibility[].name` identifies the upstream channel / credential provider (`openai-compatible-<name>`), and
+- the shared `prefix` (channel `prefix` **and** plugin config `prefix`) is the model namespace clients use.
+
+To run two shims side by side, give each a unique name *and* prefix, and point each credential file at its own shim `base_url`. The plugin advertises the prefix on its parsed credentials (so CPA strips it before proxying) and claims both provider keys, which keeps quota cards and model routing separate.
 
 ## Multi-account
 
@@ -163,19 +177,12 @@ Free-tier models bill **zero credits** and are ideal for smoke tests and agent l
 
 ```
 shim/app.mjs              OpenAI-compatible ⇄ /alpha/generate translator
-plugin/main.go            CLIProxyAPI plugin: quota + per-account credentials
-plugin/abi_test.c         dlopen harness to test the plugin without CPA
-plugin/build.sh           build + reload
 commandcode2api.service   systemd --user unit
 .env.example              config template
+docs/configuration.md     full config reference
 ```
 
-`plugin/abi_test.c` drives the `.so` exactly like CPA's `pluginhost` (`RTLD_NOW|RTLD_LOCAL`, ABI 1) so you can verify method-by-method before restarting anything:
-
-```bash
-cd plugin && gcc -o /tmp/abi_test abi_test.c -ldl
-/tmp/abi_test ./commandcode.so cc_main
-```
+The CPA plugin (quota, credentials, model registration) and its `abi_test.c` harness now live in [commandcode-cpa-plugin](https://github.com/tungmv/commandcode-cpa-plugin).
 
 ## License
 

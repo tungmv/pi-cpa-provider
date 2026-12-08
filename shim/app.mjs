@@ -170,7 +170,9 @@ function resolveModel(id) {
 	if (!id) return null;
 	const direct = BY_LOOKUP.get(id) || BY_LOOKUP.get(id.toLowerCase());
 	if (direct) return direct;
-	const stripped = id.replace(/^commandcode\//, "");
+	// CPA namespaces models with the provider prefix; strip any single leading
+	// namespace so a renamed prefix still reaches the canonical upstream id.
+	const stripped = id.replace(/^[^/]+\//, "");
 	return BY_LOOKUP.get(stripped) || BY_LOOKUP.get(stripped.toLowerCase()) || null;
 }
 

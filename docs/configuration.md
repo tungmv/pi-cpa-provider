@@ -163,7 +163,7 @@ openai-compatibility:
         input-modalities: [text, image]
 ```
 
-`prefix: "commandcode"` is CPA's native namespacing field; aliases stay bare and CPA exposes `commandcode/<alias>`. Pair it with
+`prefix: "commandcode"` is CPA's native namespacing field; aliases stay bare and CPA exposes `commandcode/<alias>`. Keep the plugin's `prefix` (below) set to the same value so credentials are routed to the same namespace. Pair it with
 
 ```bash
 curl -X PUT localhost:8317/v0/management/force-model-prefix \
@@ -209,9 +209,18 @@ plugins:
     commandcode:
       enabled: true
       priority: 100
+      # Optional; defaults to the plugin id `commandcode`. Keep in sync with
+      # the `prefix` on the openai-compatibility channel. This is the namespace
+      # clients use in model IDs, so two deployments can be told apart.
+      prefix: "commandcode"
+      # Optional overrides
+      # base_url: "http://127.0.0.1:18611/v1"
+      # cli_version: "0.52.1"
 ```
 
-`dir` must contain `commandcode.so`. The plugin is built against the CPA v8 plugin ABI (`schema_version: 10`, ABI 1); re-run `plugin/build.sh` after a major CPA upgrade.
+The plugin sets this prefix on every credential it parses, so CPA registers `prefix/model` and strips the prefix again before sending to the shim. Its quota provider also claims `openai-compatible-<prefix>`, so renaming the compat channel does not break the quota card.
+
+`dir` must contain `commandcode.so` built from the separate [commandcode-cpa-plugin](https://github.com/tungmv/commandcode-cpa-plugin) repo. The plugin is built against the CPA v8 plugin ABI (`schema_version: 10`, ABI 1); re-run its `build.sh` after a major CPA upgrade.
 
 ## Verifying without the dashboard
 
