@@ -154,6 +154,10 @@ const MODELS = [
 	{ name: "recursive/flint-v1.1:free", alias: "flint", reasoning: true, input: ["text"], ctx: 262_144, max: 65_536 },
 	{ name: "reflection/beam-contributor:free", alias: "beam", reasoning: true, input: ["text"], ctx: 262_144, max: 65_536 },
 	{ name: "stealth/glyph-cluster:free", alias: "glyph", reasoning: true, input: ["text"], ctx: 262_144, max: 65_536 },
+	{ name: "stealth/tinsel-alpha:free", alias: "tinsel", reasoning: true, input: ["text", "image"], ctx: 1_048_576, max: 65_536 },
+	{ name: "stealth/crux-alpha:free", alias: "crux", reasoning: true, input: ["text", "image"], ctx: 1_048_576, max: 65_536 },
+	{ name: "subquadratic/subq-savant-1.4:free", alias: "subq", reasoning: true, input: ["text", "image"], ctx: 4_200_000, max: 65_536 },
+	{ name: "meta/muse-ember-1.1:free", alias: "muse", reasoning: true, input: ["text", "image"], ctx: 1_000_000, max: 65_536 },
 ];
 
 const BY_LOOKUP = new Map();
@@ -212,7 +216,7 @@ function textOf(content) {
  * blocks and not OpenAI tool messages. Wrong shape returns
  * "Invalid prompt: The messages do not match the ModelMessage[] schema."
  */
-function convertMessages(messages) {
+function convertMessages(messages, model) {
 	const out = [];
 	const toolNameById = new Map();
 
@@ -244,11 +248,17 @@ function convertMessages(messages) {
 		} else if (role === "assistant") {
 			const content = [];
 			// Replay prior thinking as a reasoning block. DeepSeek rejects a
-			// thinking-mode tool loop that arrives without it.
-			if (msg.reasoning_content || msg.reasoning) {
-				const text = msg.reasoning_content ?? msg.reasoning;
-				if (text) content.push({ type: "reasoning", text });
-			}
+			// thinking-mode tool loop that arrives without it, and requires the
+			// reasoning_content field to be present on EVERY earlier assistant
+			// message — even ones that carried no reasoning (e.g. tool-call-only
+			// turns or messages where the client dropped it). Fall back to an
+			// empty string so the parameter is never missing.
+			// Upstream requires reasoning_content on every earlier assistant
+			// message, regardless of whether the model is "reasoning"-tagged, so
+			// always emit a reasoning block (empty when none was captured).
+			let reasoningText = msg.reasoning_content ?? msg.reasoning ?? "";
+			if (!reasoningText.trim()) reasoningText = " ";
+			content.push({ type: "reasoning", text: reasoningText });
 			const body = textOf(msg.content);
 			if (body) content.push({ type: "text", text: body });
 			for (const call of msg.tool_calls ?? []) {
@@ -316,7 +326,7 @@ function buildEnvelope(req, model) {
 	const params = {
 		model: model.name,
 		system,
-		messages: convertMessages(chat),
+		messages: convertMessages(chat, model),
 		tools,
 		max_tokens: Number(req.max_completion_tokens ?? req.max_tokens ?? model.max),
 		stream: true,
