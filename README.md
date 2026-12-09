@@ -122,9 +122,24 @@ One credential and one quota card appear per account. The plugin reads `base_url
 
 ### 4. pi
 
-Point pi at CPA and use `commandcode/...` model IDs (`commandcode/flint`, `commandcode/deepseek-v4.1-flash`). With a custom `prefix`, use that instead — e.g. `cc-prod/flint`. Set `force-model-prefix: true` on CPA if you want the bare aliases hidden entirely.
+Load this repo as a pi package. The extension fetches the live catalog from CPA's `GET /v1/models` at startup, so there is no model snapshot to maintain:
 
-When pi's model config is written by hand, copy IDs verbatim from `GET /v1/models`: every compat channel is namespaced, so an OpenRouter model is `openrouter/<vendor>/<model>` (e.g. `openrouter/baidu/ernie-5.5-flash-preview:free`), never the bare upstream id. Prefixes are added per channel, not per vendor — a vendor slash inside the id is not a provider prefix.
+```jsonc
+// ~/.pi/agent/settings.json
+{
+  "packages": [
+    "../path/to/pi-cpa-provider" // or an absolute path
+  ]
+}
+```
+
+Or try it for one run with `pi -e /path/to/pi-cpa-provider`.
+
+The endpoint and key are discovered at startup, in this order: `CPA_BASE_URL` / `CPA_API_KEY`, then the `cpa` provider in `<agent-dir>/models.json`, then CLIProxyAPI's own `~/.config/cliproxyapi/config.yaml` (`server.host` / `server.port`) and `~/.config/cliproxyapi/api-key`. Nothing is compiled into the extension, and the live `/models` catalog always wins over a static `models` list. Override the discovered paths with `CPA_CONFIG` and `CPA_API_KEY_FILE`; set the agent directory with `PI_CODING_AGENT_DIR`.
+
+pi namespaces every model by the `owned_by` CPA reports alongside each id. A bare CPA alias such as `grok-4.7` becomes `xai/grok-4.7`, and `commandcode/crux` becomes `command-code/crux`. Models whose `owned_by` is `commandcode` drop the redundant channel prefix, so the free aliases appear as `beam` and `flint`. Requests are rewritten back to CPA's exact alias, so always select the namespaced id in pi.
+
+Without the extension, copy IDs verbatim from `GET /v1/models`: every compat channel is namespaced, so an OpenRouter model is `openrouter/<vendor>/<model>` (e.g. `openrouter/baidu/ernie-5.5-flash-preview:free`), never the bare upstream id. Prefixes are added per channel, not per vendor — a vendor slash inside the id is not a provider prefix.
 
 ## Distinguishing two deployments
 
@@ -150,13 +165,17 @@ The response header `x-commandcode-account` reports which account served the req
 
 ## Free models
 
-Free-tier models bill **zero credits** and are ideal for smoke tests and agent loops:
+Free-tier models bill **zero credits** and are ideal for smoke tests and agent loops. The pi extension exposes them under their `owned_by` namespace (`pi --list-models` is authoritative):
 
-| Alias | Upstream |
+| Alias in pi | Upstream |
 |---|---|
-| `commandcode/flint` | `recursive/flint-v1.1:free` |
-| `commandcode/beam` | `reflection/beam-contributor:free` |
-| `commandcode/glyph` | `stealth/glyph-cluster:free` |
+| `flint` | `recursive/flint-v1.1:free` |
+| `beam` | `reflection/beam-contributor:free` |
+| `command-code/glyph` | `stealth/glyph-cluster:free` |
+| `command-code/tinsel` | `stealth/tinsel-alpha:free` |
+| `command-code/crux` | `stealth/crux-alpha:free` |
+| `command-code/subq` | `subquadratic/subq-savant-1.4:free` |
+| `command-code/muse` | `meta/muse-ember-1.1:free` |
 
 ## Gotchas that will cost you an hour
 
