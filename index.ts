@@ -11,6 +11,8 @@ const DEFAULT_BASE_URL = "http://127.0.0.1:8317/v1";
 
 const CATALOG_TTL_MS = 5 * 60 * 1000;
 const STARTUP_FETCH_TIMEOUT_MS = 2_000;
+const OPENROUTER_FETCH_TIMEOUT_MS = 4_000;
+const DEFAULT_OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models";
 
 type CpaSettings = { baseUrl: string; apiKey?: string };
 
@@ -20,6 +22,21 @@ type RemoteModel = {
 	context_length?: number;
 	max_context_length?: number;
 	max_output_tokens?: number;
+	reasoning?: boolean;
+	thinking_levels?: string[];
+};
+
+/** The slice of OpenRouter's public catalog (`GET /api/v1/models`) pi needs. */
+type OpenRouterModel = {
+	id: string;
+	context_length?: number;
+	top_provider?: { context_length?: number; max_completion_tokens?: number | null };
+	/** Present only on reasoning models; omitted for non-reasoning models. */
+	reasoning?: {
+		mandatory?: boolean;
+		/** Null/absent means every gateway effort is accepted. */
+		supported_efforts?: string[] | null;
+	};
 };
 
 /** CPA model plus the exact id CPA expects on the wire. */
@@ -142,11 +159,75 @@ function piModelId(remote: RemoteModel): string {
 	return `${owner}/${base}`;
 }
 
-function makeModel(remote: RemoteModel): CpaModel {
+const PI_THINKING_LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
+
+/** Every effort OpenRouter's gateway accepts when a model lists none explicitly. */
+const ALL_GATEWAY_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+
+/**
+ * pi's thinking levels mapped to the effort values a provider accepts. A level
+ * the provider does not offer maps to null, which hides it in pi rather than
+ * sending a value the relay would reject; pi clamps a stored level that is
+ * hidden to the closest offered one. `off` is only offered (as `"none"`) when
+ * the provider accepts it and reasoning is not mandatory.
+ */
+function thinkingLevelMapForEfforts(
+	efforts: readonly string[],
+	mandatory: boolean,
+): Record<string, string | null> {
+	const offered = new Set(efforts);
+	const map: Record<string, string | null> = {};
+	for (const level of PI_THINKING_LEVELS) {
+		map[level] =
+			level === "off"
+				? !mandatory && offered.has("none")
+					? "none"
+					: null
+				: offered.has(level)
+					? level
+					: null;
+	}
+	return map;
+}
+
+function makeModel(remote: RemoteModel, openRouter?: ReadonlyMap<string, OpenRouterModel>): CpaModel {
 	const id = piModelId(remote);
-	const contextWindow = remote.max_context_length || remote.context_length || 128_000;
-	const maxTokens = remote.max_output_tokens || Math.min(32_768, contextWindow);
-	const reasoning = remote.id.startsWith("commandcode/") || /reason|thinking/i.test(remote.id);
+	const owner = remote.owned_by?.trim();
+	const upstream = owner === "openrouter" ? openRouter?.get(remote.id) : undefined;
+	const contextWindow =
+		remote.max_context_length ||
+		upstream?.top_provider?.context_length ||
+		upstream?.context_length ||
+		remote.context_length ||
+		128_000;
+	const upstreamMax = upstream?.top_provider?.max_completion_tokens;
+	const maxTokens =
+		remote.max_output_tokens ||
+		(upstreamMax ? Math.min(upstreamMax, contextWindow) : Math.min(32_768, contextWindow));
+	// CPA-published fields are authoritative when present. CPA's /models strips
+	// them today, so for openrouter-owned models the fallback is OpenRouter's own
+	// catalog (its `reasoning` object is omitted for non-reasoning models). The id
+	// heuristic only covers channels that publish nothing, e.g. native CPA
+	// providers whose models carry no reasoning metadata anywhere.
+	let reasoning: boolean;
+	let thinkingLevelMap: Record<string, string | null> | undefined;
+	const published = remote.reasoning ?? (remote.thinking_levels !== undefined ? true : undefined);
+	if (published !== undefined) {
+		reasoning = published;
+		if (reasoning && remote.thinking_levels?.length) {
+			thinkingLevelMap = thinkingLevelMapForEfforts(remote.thinking_levels, false);
+		}
+	} else if (upstream) {
+		reasoning = upstream.reasoning !== undefined;
+		if (upstream.reasoning) {
+			thinkingLevelMap = thinkingLevelMapForEfforts(
+				upstream.reasoning.supported_efforts ?? ALL_GATEWAY_EFFORTS,
+				upstream.reasoning.mandatory ?? false,
+			);
+		}
+	} else {
+		reasoning = remote.id.startsWith("commandcode/") || /reason|thinking/i.test(remote.id);
+	}
 	return {
 		type: "chat",
 		id,
@@ -156,6 +237,11 @@ function makeModel(remote: RemoteModel): CpaModel {
 		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 		contextWindow,
 		maxTokens,
+		...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+		// CPA listens on loopback, so pi would auto-detect the OpenAI effort
+		// format (reasoning_effort); OpenRouter-routed models need its own
+		// reasoning.effort format, which accepts the full minimal..max range.
+		...(owner === "openrouter" ? { compat: { thinkingFormat: "openrouter" } } : {}),
 		cpaId: remote.id,
 	} as CpaModel;
 }
@@ -166,14 +252,47 @@ function wireId(model: { id: string }): string {
 	return typeof cpaId === "string" && cpaId.length > 0 ? cpaId : model.id;
 }
 
+/**
+ * OpenRouter's public catalog, keyed by model id. Best-effort enrichment:
+ * any failure (offline, timeout, HTTP error) yields undefined and models fall
+ * back to CPA-published fields or the id heuristic.
+ */
+async function fetchOpenRouterCatalog(signal: AbortSignal): Promise<Map<string, OpenRouterModel> | undefined> {
+	const url = envValue("CPA_OPENROUTER_MODELS_URL") ?? DEFAULT_OPENROUTER_MODELS_URL;
+	const controller = new AbortController();
+	const timer = setTimeout(() => controller.abort(), OPENROUTER_FETCH_TIMEOUT_MS);
+	const onAbort = () => controller.abort();
+	signal.addEventListener("abort", onAbort, { once: true });
+	try {
+		const response = await fetch(url, {
+			headers: { Accept: "application/json" },
+			signal: controller.signal,
+		});
+		if (!response.ok) return undefined;
+		const body = (await response.json()) as { data?: OpenRouterModel[] } | OpenRouterModel[];
+		const list = Array.isArray(body) ? body : (body.data ?? []);
+		const byId = new Map<string, OpenRouterModel>();
+		for (const model of list) if (model?.id) byId.set(model.id, model);
+		return byId;
+	} catch {
+		return undefined;
+	} finally {
+		clearTimeout(timer);
+		signal.removeEventListener("abort", onAbort);
+	}
+}
+
 async function fetchCatalog(signal: AbortSignal): Promise<CpaModel[]> {
 	const headers: Record<string, string> = { Accept: "application/json" };
 	if (SETTINGS.apiKey) headers.Authorization = `Bearer ${SETTINGS.apiKey}`;
 	const response = await fetch(MODELS_URL, { headers, signal });
 	if (!response.ok) throw new Error(`CPA /models failed: HTTP ${response.status}`);
 	const body = (await response.json()) as { data?: RemoteModel[] } | RemoteModel[];
-	const list = Array.isArray(body) ? body : (body.data ?? []);
-	return list.filter((m) => m?.id).map(makeModel);
+	const list = (Array.isArray(body) ? body : (body.data ?? [])).filter((m) => m?.id);
+	const openRouter = list.some((m) => m.owned_by?.trim() === "openrouter")
+		? await fetchOpenRouterCatalog(signal)
+		: undefined;
+	return list.map((m) => makeModel(m, openRouter));
 }
 
 /** True when the persisted snapshot has the same model ids as the live catalog. */

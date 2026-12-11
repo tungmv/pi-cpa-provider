@@ -139,6 +139,8 @@ The endpoint and key are discovered at startup, in this order: `CPA_BASE_URL` / 
 
 pi namespaces every model by the `owned_by` CPA reports alongside each id. A bare CPA alias such as `grok-4.7` becomes `xai/grok-4.7`, and `commandcode/crux` becomes `command-code/crux`. Models whose `owned_by` is `commandcode` drop the redundant channel prefix, so the free aliases appear as `beam` and `flint`. Requests are rewritten back to CPA's exact alias, so always select the namespaced id in pi.
 
+CPA's `/models` publishes no reasoning metadata, context limits, or effort levels, so for models it reports as `owned_by: "openrouter"` the extension also fetches OpenRouter's public catalog (best-effort; override with `CPA_OPENROUTER_MODELS_URL`) and takes reasoning support, supported efforts (mandatory reasoning hides pi's `off` level), context window, and max completion tokens from it, sending efforts in OpenRouter's `reasoning.effort` format rather than the OpenAI `reasoning_effort` pi would auto-detect for a loopback URL. If CPA ever publishes `reasoning`/`thinking_levels` per model, those win. Channels with neither (the native CPA providers) fall back to an id heuristic — `commandcode/` prefix or “reason/thinking” in the id — which misses reasoning models whose names carry neither word.
+
 Without the extension, copy IDs verbatim from `GET /v1/models`: every compat channel is namespaced, so an OpenRouter model is `openrouter/<vendor>/<model>` (e.g. `openrouter/baidu/ernie-5.5-flash-preview:free`), never the bare upstream id. Prefixes are added per channel, not per vendor — a vendor slash inside the id is not a provider prefix.
 
 ## Distinguishing two deployments
